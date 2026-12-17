@@ -1,0 +1,68 @@
+name: Decompile, patch and rebuild APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download Apktool
+        run: |
+          curl -L --fail -o apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+
+      - name: Decode APK
+        run: java -jar apktool.jar d -f app-debug.apk -o decoded
+
+      - name: Scan and optionally patch MIFARE keys
+        env:
+          OLD_KEY_A_HEX: ${{ vars.OLD_KEY_A_HEX }}
+          OLD_KEY_B_HEX: ${{ vars.OLD_KEY_B_HEX }}
+        run: |
+          mkdir -p reports
+          python3 tools/patch_smali.py decoded | tee reports/key-scan-and-patch.txt
+
+      - name: Upload scan report and decoded Smali
+        if: ${{ !vars.OLD_KEY_A_HEX || !vars.OLD_KEY_B_HEX }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: smali-key-scan
+          path: |
+            reports/key-scan-and-patch.txt
+            decoded/smali*/
+          if-no-files-found: error
+
+      - name: Rebuild APK
+        if: ${{ vars.OLD_KEY_A_HEX && vars.OLD_KEY_B_HEX }}
+        run: java -jar apktool.jar b decoded -o app-patched-unsigned.apk
+
+      - name: Create temporary signing key
+        if: ${{ vars.OLD_KEY_A_HEX && vars.OLD_KEY_B_HEX }}
+        run: |
+          keytool -genkeypair -v -keystore github-debug.keystore -storepass android -keypass android -alias githubdebug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GitHub APK Build, OU=Development, O=ZedDigital, L=Coimbatore, ST=Tamil Nadu, C=IN"
+
+      - name: Align and sign APK
+        if: ${{ vars.OLD_KEY_A_HEX && vars.OLD_KEY_B_HEX }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zipalign apksigner
+          zipalign -f 4 app-patched-unsigned.apk app-patched-aligned.apk
+          apksigner sign --ks github-debug.keystore --ks-pass pass:android --key-pass pass:android --out app-patched.apk app-patched-aligned.apk
+          apksigner verify --verbose app-patched.apk
+
+      - name: Upload rebuilt APK
+        if: ${{ vars.OLD_KEY_A_HEX && vars.OLD_KEY_B_HEX }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cardwriter-apk
+          path: app-patched.apk
+          if-no-files-found: error

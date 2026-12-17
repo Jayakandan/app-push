@@ -1,27 +1,21 @@
-name: Build APK
 
-# Builds the installable APK on GitHub's runners and attaches it to the run.
-#
-# NOTE: there is deliberately NO android-actions/setup-android step here.
-# That action tries to install the SDK package called "tools", which Google
-# removed from the repository years ago, so it fails with
-#     Warning: Failed to find package 'tools'
-#     Error: The process '.../sdkmanager' failed with exit code 1
-# It is not needed anyway - ubuntu-latest already ships the Android SDK at
-# $ANDROID_SDK_ROOT with its licences pre-accepted.
+name: Build APK
 
 on:
   push:
     branches: [ main, master ]
   pull_request:
-  workflow_dispatch:      # lets you press "Run workflow" in the Actions tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out the code
+      - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -30,30 +24,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Show the preinstalled Android SDK
+      - name: Check Android SDK
         run: |
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_SDK_ROOT/platforms" || true
           ls "$ANDROID_SDK_ROOT/build-tools" || true
 
-      # Insurance only: if the runner image happens not to carry the exact
-      # platform/build-tools this project compiles against, install them with
-      # the SDK manager that is already on the image. Cheap, and it keeps the
-      # build working when GitHub rotates the runner image.
-      - name: Ensure the SDK packages this project needs
+      - name: Install required Android SDK packages
         run: |
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
           fi
           echo "Using $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-      # gradle-version is REQUIRED here: this project has no gradle wrapper
-      # (no gradlew / gradle-wrapper.jar committed), so without an explicit
-      # version there would be no gradle on PATH for the build steps below.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -65,8 +51,8 @@ jobs:
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Show what was built
-        run: find . -name "*.apk" -print -exec ls -lh {} \;
+      - name: Find generated APK files
+        run: find . -name "*.apk" -print
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
